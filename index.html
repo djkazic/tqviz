@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The tilted compass — why rotation makes quantization safe</title>
+<meta name="description" content="An interactive treasure-map explainer of rotation-based KV-cache quantization (TurboQuant-style): spread one huge component across many axes, snap to a fixed codebook, land near the treasure.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#F5F7F5; --panel:#FFFFFF; --ink:#1E2A32; --muted:#5C6B72; --faint:#8FA0A8;
+  --line:rgba(30,42,50,0.14); --line-strong:rgba(30,42,50,0.30);
+  --grid:rgba(30,42,50,0.07);
+  --teal:#0E7C66; --orange:#C2410C;
+  --band:rgba(92,107,114,0.13);
+}
+@media (prefers-color-scheme: dark){
+  :root{
+    --bg:#0F171B; --panel:#16222A; --ink:#E6EDF0; --muted:#9BB0B8; --faint:#6E8089;
+    --line:rgba(230,237,240,0.14); --line-strong:rgba(230,237,240,0.32);
+    --grid:rgba(230,237,240,0.06);
+    --teal:#34C39F; --orange:#F0793D;
+    --band:rgba(155,176,184,0.14);
+  }
+}
+*{box-sizing:border-box}
+body{
+  margin:0; background:var(--bg); color:var(--ink);
+  font:16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:900px; margin:0 auto; padding:48px 20px 64px}
+.eyebrow{font-family:"IBM Plex Mono",monospace; font-size:12px; letter-spacing:0.14em; text-transform:uppercase; color:var(--muted); margin:0 0 10px}
+h1{font-family:"Instrument Serif",Georgia,serif; font-weight:400; font-size:clamp(34px,6vw,52px); line-height:1.08; margin:0 0 14px}
+.lede{font-size:17px; color:var(--muted); max-width:62ch; margin:0 0 8px}
+.rule{border:0; border-top:1px solid var(--line); margin:28px 0}
+h2{font-family:"Instrument Serif",Georgia,serif; font-weight:400; font-size:26px; margin:0 0 10px}
+p{margin:0 0 14px}
+.controls{display:flex; flex-wrap:wrap; align-items:center; gap:18px 28px; margin:0 0 26px}
+.ctl{display:flex; align-items:center; gap:10px; flex:1; min-width:230px}
+.ctl label{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--muted); white-space:nowrap}
+.ctl output{font-family:"IBM Plex Mono",monospace; font-size:13px; min-width:78px; text-align:right}
+input[type=range]{flex:1; accent-color:var(--teal); min-width:80px}
+button{
+  font:500 13px "IBM Plex Mono",monospace; color:var(--ink); background:var(--panel);
+  border:1px solid var(--line-strong); border-radius:8px; padding:9px 14px; cursor:pointer;
+}
+button:hover{border-color:var(--ink)}
+button:active{transform:scale(0.98)}
+.grid2{display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:18px; margin:0 0 26px}
+.panel{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px}
+.cap{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--muted); margin:0 0 8px}
+canvas{width:100%; display:block}
+#rawBars,#rotBars{height:140px}
+.mapPanel canvas{aspect-ratio:1}
+.mapPanel{
+  background-image:
+    linear-gradient(var(--grid) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size:24px 24px;
+  background-color:var(--panel);
+}
+#offmap{font-family:"IBM Plex Mono",monospace; font-size:12.5px; color:var(--orange); margin:8px 0 0; min-height:18px}
+.legend{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--faint); margin:6px 0 0}
+.cards{display:grid; grid-template-columns:1fr 1fr; gap:12px; align-content:start}
+.card{background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:14px 16px}
+.card .k{font-family:"IBM Plex Mono",monospace; font-size:11.5px; color:var(--muted); margin:0 0 6px; line-height:1.4}
+.card .v{font-family:"IBM Plex Mono",monospace; font-size:22px; font-weight:500; margin:0}
+.card.span{grid-column:1/-1}
+.teal{color:var(--teal)} .orange{color:var(--orange)}
+.how li{margin:0 0 10px}
+.sizeRow{display:flex; align-items:center; gap:12px; margin:6px 0}
+.sizeRow .lbl{font-family:"IBM Plex Mono",monospace; font-size:12px; color:var(--muted); width:200px; flex:none}
+.sizeRow .track{flex:1; height:14px; background:var(--band); border-radius:4px; overflow:hidden}
+.sizeRow .fill{height:100%; border-radius:4px}
+.storedline{font-family:"IBM Plex Mono",monospace; font-size:12.5px; color:var(--muted); margin:10px 0 12px}
+.foot{font-size:13.5px; color:var(--faint); margin-top:34px; max-width:70ch}
+@media (max-width:560px){ .cards{grid-template-columns:1fr} }
+@media (prefers-reduced-motion: reduce){ *{transition:none!important} }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <p class="eyebrow">An interactive explainer · KV-cache quantization</p>
+  <h1>The tilted compass</h1>
+  <p class="lede">You must record a treasure route, but every leg has to snap to a tiny preset menu of pace-lengths. One leg is 900 paces; the rest are crumbs. No menu serves both — unless you first re-describe the route along a fixed set of tilted axes, so the monster leg gets smeared into 64 modest ones. That rotation trick is how methods like TurboQuant compress a model's KV cache to 3–4 bits without wrecking it.</p>
+
+  <hr class="rule">
+
+  <div class="controls">
+    <div class="ctl">
+      <label for="spike">north leg</label>
+      <input type="range" id="spike" min="0" max="900" step="10" value="900">
+      <output id="spikeOut">900 paces</output>
+    </div>
+    <div class="ctl" style="flex:0 1 220px;">
+      <label for="bits">bits per leg</label>
+      <input type="range" id="bits" min="2" max="4" step="1" value="3">
+      <output id="bitsOut" style="min-width:16px;">3</output>
+    </div>
+    <button id="rerun">new expedition</button>
+  </div>
+
+  <div class="grid2">
+    <div class="panel">
+      <p class="cap">legs on the true compass — one monster, 63 crumbs</p>
+      <canvas id="rawBars"></canvas>
+    </div>
+    <div class="panel">
+      <p class="cap">same route on the tilted compass — 64 similar legs</p>
+      <canvas id="rotBars"></canvas>
+    </div>
+  </div>
+
+  <div class="panel" style="margin:0 0 26px;">
+    <p class="cap">the map as written — everything that actually gets stored (last expedition)</p>
+    <canvas id="codesC" style="height:52px;"></canvas>
+    <p class="storedline" id="storedLine">–</p>
+    <div class="sizeRow"><span class="lbl" id="szFullLbl">uncompressed · 128 bytes</span><div class="track"><div class="fill" id="szFull" style="width:100%; background:var(--line-strong);"></div></div></div>
+    <div class="sizeRow"><span class="lbl" id="szStoredLbl">stored · –</span><div class="track"><div class="fill" id="szStored" style="width:22%; background:var(--teal);"></div></div></div>
+  </div>
+
+  <div class="grid2">
+    <div class="panel mapPanel">
+      <p class="cap">where 30 expeditions land · north–east view</p>
+      <canvas id="mapC"></canvas>
+      <p id="offmap"></p>
+      <p class="legend"><span class="teal">●</span> with rotation&nbsp;&nbsp;<span class="orange">●</span> without rotation&nbsp;&nbsp;✕ treasure</p>
+    </div>
+    <div class="cards">
+      <div class="card"><p class="k">median miss · with rotation</p><p class="v teal" id="mRot">–</p></div>
+      <div class="card"><p class="k">miss · without rotation</p><p class="v orange" id="mRaw">–</p></div>
+      <div class="card"><p class="k">north readback · with rotation</p><p class="v" id="nRot">–</p></div>
+      <div class="card"><p class="k">north readback · without rotation</p><p class="v" id="nRaw">–</p></div>
+      <div class="card span"><p class="k">true north leg</p><p class="v" id="nTrue">–</p></div>
+    </div>
+  </div>
+
+  <hr class="rule">
+
+  <h2>Four experiments worth running</h2>
+  <ol class="how">
+    <li><strong>Default settings.</strong> The raw route has one bar towering out of the shaded “preset menu reach” band; the tilted version fits entirely inside it. Without rotation the 900-pace leg reads back as a fraction of itself and you land off the map. With rotation, the readback is within a couple dozen paces.</li>
+    <li><strong>Drag the north leg to 0.</strong> An already-even route needs no help — both methods converge. The rotation’s entire job is taming outliers.</li>
+    <li><strong>Slide bits from 4 to 2.</strong> The green cloud breathes outward as the menu coarsens, but stays centered on the treasure: coarser bits mean more static, never a lean. The no-rotation landing barely improves even at 4 bits — its problem is dynamic range, not resolution.</li>
+    <li><strong>Re-run expeditions.</strong> Each trial uses a freshly random rotation. The cluster resamples but never drifts: independent, unbiased errors — directionless fuzz.</li>
+  </ol>
+
+  <p class="foot">Under the hood this page runs the real pipeline in 64 dimensions: a random orthogonal rotation (regenerated per expedition), a Lloyd-Max codebook for a Gaussian at the chosen bit width, coordinates snapped to the nearest codebook entry, the vector’s norm stored exactly, then unsnap → unrotate → rescale. The only fiction is the vocabulary: vectors are routes, coordinates are legs, quantization is a preset pace menu. Inspired by TurboQuant (Google Research, ICLR 2026) and the “V is free, K is everything” school of KV-cache compression.</p>
+</div>
+
+<script>
+const N=64,TRIALS=30;
+const CB={2:[0.4528,1.510],3:[0.2451,0.756,1.3439,2.152],4:[0.1284,0.3881,0.6568,0.9424,1.2562,1.6181,2.069,2.7326]};
+function cents(b){const h=CB[b];return h.map(x=>-x).reverse().concat(h);}
+function randn(){let u=0,v=0;while(!u)u=Math.random();while(!v)v=Math.random();return Math.sqrt(-2*Math.log(u))*Math.cos(2*Math.PI*v);}
+function randOrtho(){const M=[];for(let i=0;i<N;i++){const r=new Array(N);for(let j=0;j<N;j++)r[j]=randn();M.push(r);}
+for(let i=0;i<N;i++){for(let k=0;k<i;k++){let d=0;for(let j=0;j<N;j++)d+=M[i][j]*M[k][j];for(let j=0;j<N;j++)M[i][j]-=d*M[k][j];}
+let n2=0;for(let j=0;j<N;j++)n2+=M[i][j]*M[i][j];const nn=Math.sqrt(n2);for(let j=0;j<N;j++)M[i][j]/=nn;}return M;}
+function apply(M,v){const o=new Array(N);for(let i=0;i<N;i++){let s=0;const r=M[i];for(let j=0;j<N;j++)s+=r[j]*v[j];o[i]=s;}return o;}
+function applyT(M,v){const o=new Array(N).fill(0);for(let i=0;i<N;i++){const vi=v[i],r=M[i];for(let j=0;j<N;j++)o[j]+=r[j]*vi;}return o;}
+function snap(x,C,s){let b=C[0]*s,bd=Math.abs(x-b);for(let k=1;k<C.length;k++){const c=C[k]*s,d=Math.abs(x-c);if(d<bd){bd=d;b=c;}}return b;}
+function snapIdx(x,C,s){let bi=0,bd=Math.abs(x-C[0]*s);for(let k=1;k<C.length;k++){const d=Math.abs(x-C[k]*s);if(d<bd){bd=d;bi=k;}}return bi;}
+function drawCodes(canvas,codes,C){
+  const[g,w,h]=setupCanvas(canvas);g.clearRect(0,0,w,h);
+  const pad=4,cw=(w-2*pad)/N,ch=h-16,maxC=Math.abs(C[C.length-1]);
+  const teal=cssVar('--teal'),orange=cssVar('--orange'),ink=cssVar('--ink');
+  for(let i=0;i<N;i++){
+    const lvl=C[codes[i]],t=lvl/maxC;
+    g.globalAlpha=0.12+Math.abs(t)*0.55;
+    g.fillStyle=t>=0?teal:orange;
+    g.fillRect(pad+i*cw+0.5,2,Math.max(1,cw-1.5),ch-2);
+    g.globalAlpha=1;
+    if(cw>=12){g.fillStyle=ink;g.font='11px "IBM Plex Mono",monospace';g.textAlign='center';
+      g.fillText(codes[i].toString(16),pad+i*cw+cw/2,2+ch/2+4);}
+  }
+  g.textAlign='left';g.fillStyle=cssVar('--faint');g.font='11px "IBM Plex Mono",monospace';
+  g.fillText('64 codebook indices · shade = level (teal +, orange −)',pad+3,h-3);
+}
+function cssVar(n){return getComputedStyle(document.documentElement).getPropertyValue(n).trim();}
+function setupCanvas(c){const dpr=window.devicePixelRatio||1,w=c.clientWidth,h=c.clientHeight;c.width=w*dpr;c.height=h*dpr;const g=c.getContext('2d');g.setTransform(dpr,0,0,dpr,0,0);return[g,w,h];}
+function fmt(x,d){return Number(x.toFixed(d===undefined?0:d)).toLocaleString();}
+
+let state=null;
+
+function drawBars(canvas,vals,menuMax,color){
+  const[g,w,h]=setupCanvas(canvas);g.clearRect(0,0,w,h);
+  const pad=4,bh=h-20,yMax=1.0;
+  const bandH=Math.min(bh,(menuMax/yMax)*bh);
+  g.fillStyle=cssVar('--band');g.fillRect(pad,bh-bandH,w-2*pad,bandH);
+  g.strokeStyle=cssVar('--line-strong');g.setLineDash([3,3]);g.beginPath();g.moveTo(pad,bh-bandH);g.lineTo(w-pad,bh-bandH);g.stroke();g.setLineDash([]);
+  g.fillStyle=cssVar('--faint');g.font='11px "IBM Plex Mono",monospace';
+  g.fillText('preset menu reach',pad+3,Math.max(11,bh-bandH-5));
+  const bw=(w-2*pad)/N;
+  g.fillStyle=color;
+  for(let i=0;i<N;i++){const v=Math.min(Math.abs(vals[i])/yMax,1);const bhh=Math.max(1,v*bh);g.fillRect(pad+i*bw+0.5,bh-bhh,Math.max(1,bw-1.5),bhh);}
+  g.fillStyle=cssVar('--faint');
+  g.fillText('64 legs · fractions of route length',pad+3,h-5);
+}
+
+function drawMap(canvas,pts,rawPt,range){
+  const[g,w,h]=setupCanvas(canvas);g.clearRect(0,0,w,h);
+  const cx=w/2,cy=h/2,R=Math.min(w,h)/2-10,sc=R/range;
+  g.font='11px "IBM Plex Mono",monospace';
+  const step=range>150?100:(range>60?50:(range>25?20:10));
+  g.strokeStyle=cssVar('--line');g.lineWidth=1;g.fillStyle=cssVar('--faint');
+  for(let r=step;r<=range;r+=step){g.beginPath();g.arc(cx,cy,r*sc,0,Math.PI*2);g.stroke();g.fillText(r,cx+r*sc*0.71+3,cy-r*sc*0.71-3);}
+  g.strokeStyle=cssVar('--line-strong');g.beginPath();g.moveTo(cx-R,cy);g.lineTo(cx+R,cy);g.moveTo(cx,cy-R);g.lineTo(cx,cy+R);g.stroke();
+  g.fillStyle=cssVar('--faint');g.fillText('N',cx+5,cy-R+11);g.fillText('E',cx+R-12,cy-5);g.fillText('paces',cx+5,cy+R-4);
+  const teal=cssVar('--teal'),orange=cssVar('--orange');
+  g.fillStyle=teal;g.globalAlpha=0.78;
+  for(const p of pts){g.beginPath();g.arc(cx+p[0]*sc,cy-p[1]*sc,3.5,0,Math.PI*2);g.fill();}
+  g.globalAlpha=1;
+  if(rawPt){const d=Math.hypot(rawPt[0],rawPt[1]);let x,y,clamped=false;
+    if(d>range){const f=range/d;x=cx+rawPt[0]*f*sc;y=cy-rawPt[1]*f*sc;clamped=true;}
+    else{x=cx+rawPt[0]*sc;y=cy-rawPt[1]*sc;}
+    g.fillStyle=orange;g.beginPath();g.arc(x,y,5,0,Math.PI*2);g.fill();
+    if(clamped){g.strokeStyle=orange;g.lineWidth=1.5;g.beginPath();g.arc(x,y,8.5,0,Math.PI*2);g.stroke();}}
+  g.strokeStyle=cssVar('--ink');g.lineWidth=1.6;
+  g.beginPath();g.moveTo(cx-5,cy-5);g.lineTo(cx+5,cy+5);g.moveTo(cx+5,cy-5);g.lineTo(cx-5,cy+5);g.stroke();
+}
+
+function render(){
+  if(!state)return;
+  drawBars(document.getElementById('rawBars'),state.u,state.menuMax,cssVar('--orange'));
+  drawBars(document.getElementById('rotBars'),state.lastRot,state.menuMax,cssVar('--teal'));
+  drawCodes(document.getElementById('codesC'),state.codes,state.C);
+  drawMap(document.getElementById('mapC'),state.pts,state.rawPt,state.range);
+}
+
+function runAll(){
+  const spike=+document.getElementById('spike').value;
+  const bits=+document.getElementById('bits').value;
+  document.getElementById('spikeOut').textContent=spike+' paces';
+  document.getElementById('bitsOut').textContent=bits;
+  const C=cents(bits),scale=1/Math.sqrt(N);
+  const v=new Array(N);v[0]=spike;for(let i=1;i<N;i++)v[i]=randn()*4;
+  let n2=0;for(let i=0;i<N;i++)n2+=v[i]*v[i];const norm=Math.sqrt(n2)||1;
+  const u=v.map(x=>x/norm);
+  const qRaw=u.map(x=>snap(x,C,scale));
+  let e2=0;for(let i=0;i<N;i++){const d=qRaw[i]*norm-v[i];e2+=d*d;}
+  const missRaw=Math.sqrt(e2),nRawV=qRaw[0]*norm;
+  const rawPt=[qRaw[1]*norm-v[1],nRawV-v[0]];
+  const pts=[],misses=[],norths=[];let lastRot=null,lastCodes=null;
+  for(let t=0;t<TRIALS;t++){
+    const M=randOrtho();const r=apply(M,u);
+    const idxs=r.map(x=>snapIdx(x,C,scale));
+    const q=idxs.map(k=>C[k]*scale);
+    const back=applyT(M,q);
+    let ee=0;for(let i=0;i<N;i++){const d=back[i]*norm-v[i];ee+=d*d;}
+    misses.push(Math.sqrt(ee));norths.push(back[0]*norm);
+    pts.push([back[1]*norm-v[1],back[0]*norm-v[0]]);
+    if(t===TRIALS-1){lastRot=r;lastCodes=idxs;}
+  }
+  misses.sort((a,b)=>a-b);norths.sort((a,b)=>a-b);
+  const medMiss=misses[Math.floor(TRIALS/2)],medN=norths[Math.floor(TRIALS/2)];
+  let maxAbs=10;for(const p of pts)maxAbs=Math.max(maxAbs,Math.abs(p[0]),Math.abs(p[1]));
+  const range=Math.ceil(maxAbs*1.25/10)*10;
+  state={u,lastRot,pts,rawPt,range,menuMax:C[C.length-1]*scale,codes:lastCodes,C};
+  render();
+  const idxBytes=N*bits/8,totBytes=idxBytes+4;
+  document.getElementById('storedLine').textContent =
+    'norm '+fmt(norm,1)+' — stored exact (4 bytes) · 64 indices × '+bits+' bits = '+fmt(idxBytes)+' bytes · everything else is discarded';
+  document.getElementById('szStoredLbl').textContent =
+    'stored · '+fmt(totBytes)+' bytes ('+(128/totBytes).toFixed(1)+'× smaller)';
+  document.getElementById('szStored').style.width=(totBytes/128*100).toFixed(1)+'%';
+  const dRaw=Math.hypot(rawPt[0],rawPt[1]);
+  document.getElementById('offmap').textContent =
+    dRaw>range?('without rotation you land '+fmt(dRaw)+' paces away — off this map (ringed dot marks the direction)'):'';
+  document.getElementById('mRot').textContent=fmt(medMiss,medMiss<20?1:0)+' paces';
+  document.getElementById('mRaw').textContent=fmt(missRaw)+' paces';
+  document.getElementById('nRot').textContent=fmt(medN,1);
+  document.getElementById('nRaw').textContent=fmt(nRawV,1);
+  document.getElementById('nTrue').textContent=fmt(spike)+' paces N';
+}
+
+document.getElementById('spike').addEventListener('change',runAll);
+document.getElementById('bits').addEventListener('change',runAll);
+document.getElementById('spike').addEventListener('input',e=>{document.getElementById('spikeOut').textContent=e.target.value+' paces';});
+document.getElementById('bits').addEventListener('input',e=>{document.getElementById('bitsOut').textContent=e.target.value;});
+document.getElementById('rerun').addEventListener('click',runAll);
+let rT;window.addEventListener('resize',()=>{clearTimeout(rT);rT=setTimeout(render,120);});
+if(window.matchMedia){window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change',render);}
+runAll();
+</script>
+</body>
+</html>
